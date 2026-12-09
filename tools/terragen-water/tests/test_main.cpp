@@ -6,6 +6,7 @@
 #include "tgwater/hydro.hpp"
 #include "tgwater/hydrology.hpp"
 #include "tgwater/swe.hpp"
+#include "tgwater/apic.hpp"
 #include "tgwater/json.hpp"
 #include "tgwater/recipe.hpp"
 #include "tgwater/tgc.hpp"
@@ -184,6 +185,56 @@ int main() {
         a.setSources({{10, 10, 2.0}}); b2.setSources({{10, 10, 2.0}});
         a.run(30); b2.run(30);
         CHECK(a.depth() == b2.depth());
+    }
+
+    // ---- APIC local solver ----
+    {
+        auto flatFloor = [](double, double) { return 0.0; };
+        // 1. Free fall: a block of water in open air feels no pressure gradient; v = -g t, y = y0 - g t^2/2.
+        LocalParams fp; fp.nx = 12; fp.ny = 40; fp.nz = 12; fp.dx = 0.25;
+        Apic fall(fp, flatFloor); fall.fillBox(4, 7, 30, 33, 4, 7);
+        auto com = [](const Apic& a) { double y = 0, vy = 0; for (auto& q : a.particles()) { y += q.y; vy += q.vy; } double n = (double)a.particles().size(); return std::make_pair(y / n, vy / n); };
+        auto c0 = com(fall); size_t n0 = fall.particles().size();
+        fall.run(0.5);
+        auto c1 = com(fall);
+        CHECK(near(c1.second, -9.80665 * fall.time(), 0.15));
+        CHECK(near(c0.first - c1.first, 0.5 * 9.80665 * fall.time() * fall.time(), 0.1));
+        CHECK(fall.particles().size() == n0);
+
+        // 2. Hydrostatic rest in a closed basin: volume conserved, surface stays put, speeds die out.
+        LocalParams bp; bp.nx = 24; bp.ny = 24; bp.nz = 12; bp.dx = 0.25;
+        Apic basin(bp, [](double x, double) { return x > 5.0 ? 100.0 : 0.0; });
+        basin.fillBox(0, 19, 0, 7, 0, 11);
+        double vol0 = basin.volume(); basin.run(3.0);
+        CHECK(near(basin.volume(), vol0, vol0 * 1e-3));
+        double top = 0; for (auto& q : basin.particles()) top = std::max(top, (double)q.y);
+        CHECK(near(top, 2.0, 0.08));
+        CHECK(basin.maxSpeed() < 0.1);
+        CHECK(basin.lastPressureResidual() < 1e-5);
+
+        // 3. Emitter delivers exactly the requested discharge, independent of how the grid responds.
+        LocalParams ep; ep.nx = 40; ep.ny = 12; ep.nz = 8; ep.dx = 0.25;
+        Apic chan(ep, flatFloor); Emitter em{0, 0, 0, 1, 0, 7, {1.0, 0, 0}}; chan.addEmitter(em);
+        chan.run(4.0);
+        CHECK(near(chan.emittedVolume(), em.dischargeM3s(0.25) * chan.time(), 0.02));
+        // particle bookkeeping closes: emitted = held + removed
+        CHECK(near(chan.emittedVolume(), chan.volume() + chan.removedVolume(), 1e-9));
+
+        // 4. Waterfall: bounded speed, nothing lost, never stuck.
+        LocalParams wp2; wp2.nx = 40; wp2.ny = 36; wp2.nz = 8; wp2.dx = 0.25;
+        Apic wf(wp2, [](double x, double) { return x < 3.0 ? 6.0 : 0.0; });
+        Emitter we{0, 0, 24, 25, 0, 7, {1.3, 0, 0}}; wf.addEmitter(we);
+        wf.run(5.0);
+        CHECK(wf.maxSpeed() < 1.6 * std::sqrt(2 * 9.80665 * 7.0));
+        CHECK(wf.maxSpeed() > 0.7 * std::sqrt(2 * 9.80665 * 6.0));   // water actually fell the 6 m
+        CHECK(wf.lastPressureResidual() < 1e-4);
+
+        // 5. Determinism and input validation.
+        auto run1 = [&]() { Apic a(wp2, [](double x, double) { return x < 3.0 ? 6.0 : 0.0; }); a.addEmitter(we); a.run(1.0); return a.particles(); };
+        auto pa = run1(), pb = run1();
+        bool same = pa.size() == pb.size(); for (size_t i = 0; same && i < pa.size(); ++i) same = pa[i].x == pb[i].x && pa[i].vy == pb[i].vy;
+        CHECK(same);
+        LocalParams badp; badp.dx = -1; threw = false; try { Apic x(badp, flatFloor); } catch (std::exception&) { threw = true; } CHECK(threw);
     }
 
     std::printf(fails ? "%d FAILED\n" : "all passed\n", fails);
