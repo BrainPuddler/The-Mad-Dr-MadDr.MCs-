@@ -1,6 +1,10 @@
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdio>
+#include <fstream>
 #include "tgwater/hydro.hpp"
+#include "tgwater/hydrology.hpp"
 #include "tgwater/json.hpp"
 #include "tgwater/recipe.hpp"
 #include "tgwater/tgc.hpp"
@@ -65,6 +69,69 @@ int main() {
         CHECK(x.find("nan") == std::string::npos && x.find("inf") == std::string::npos);
     }
     CHECK(xmlEscape("a<b&\"c") == "a&lt;b&amp;&quot;c");
+
+
+    // ---- hydrology ----
+    {
+        // Tilted plane with a bowl: water must pool in the bowl and still drain to the edge.
+        Heightfield hf; hf.w = hf.h = 40; hf.cell_m = 10; hf.z.resize(1600);
+        for (int y = 0; y < 40; ++y) for (int x = 0; x < 40; ++x) {
+            double z = 100.0 - 1.0 * y;
+            double dx = x - 20, dy = y - 15; if (dx*dx + dy*dy < 16) z -= 8.0;   // pit, ~4 cells radius
+            hf.z[(size_t)y * 40 + x] = z;
+        }
+        HydroParams hp; hp.riverMinCells = 30;
+        HydroResult r = analyze(hf, hp);
+        CHECK(r.lakes.size() == 1);
+        if (!r.lakes.empty()) {
+            CHECK(r.lakes[0].maxDepth_m > 4 && r.lakes[0].volume_m3 > 0);
+            double mn = 1e9; for (size_t i = 0; i < r.grid.lakeId.size(); ++i) if (r.grid.lakeId[i] == 0) mn = std::min(mn, hf.z[i]);
+            CHECK(near(r.lakes[0].level_m - r.lakes[0].maxDepth_m, mn, 0.01));
+        }
+        // Mass conservation: cells draining out of the grid account for every cell.
+        double total = 0; for (size_t i = 0; i < r.grid.acc.size(); ++i) if (r.grid.dir[i] < 0) total += r.grid.acc[i];
+        CHECK(near(total, 1600, 1e-9));
+        // Accumulation never decreases downstream.
+        bool mono = true;
+        for (int y = 1; y < 39; ++y) for (int x = 1; x < 39; ++x) {
+            size_t i = (size_t)y * 40 + x; int d = r.grid.dir[i];
+            static const int DXx[8] = {1,1,0,-1,-1,-1,0,1}, DYy[8] = {0,1,1,1,0,-1,-1,-1};
+            size_t j = (size_t)(y + DYy[d]) * 40 + x + DXx[d];
+            if (r.grid.acc[j] < r.grid.acc[i] + 1 - 1e-9) mono = false;
+        }
+        CHECK(mono);
+        CHECK(!r.rivers.empty());
+        for (auto& s : r.rivers) CHECK(s.discharge_m3s > 0 && s.pts.size() >= 2);
+
+        // A cliff produces a waterfall of roughly the right height.
+        Heightfield c = hf; for (int y = 0; y < 40; ++y) for (int x = 0; x < 40; ++x) c.z[(size_t)y*40+x] = 100.0 - 0.2*y - (y > 20 ? 20.0 : 0.0);
+        HydroParams hc; hc.riverMinCells = 5; HydroResult rc = analyze(c, hc);
+        bool found = false; for (auto& f : rc.falls) if (f.height_m > 15 && f.height_m < 25) found = true;
+        CHECK(found);
+
+        // .ter round trip (int16 quantisation: ~ range/65536 error).
+        writeTer("/tmp/tgw_rt.ter", hf);
+        Heightfield b = readTer("/tmp/tgw_rt.ter");
+        CHECK(b.w == 40 && b.h == 40 && near(b.cell_m, 10, 1e-6));
+        double maxe = 0; for (size_t i = 0; i < hf.z.size(); ++i) maxe = std::max(maxe, std::fabs(hf.z[i] - b.z[i]));
+        CHECK(maxe < 0.1);
+        std::remove("/tmp/tgw_rt.ter");
+
+        // MDD: header + size exactly as the Lightwave format defines.
+        Mesh m = riverRibbons(r); CHECK(!m.v.empty());
+        writeMddWave("/tmp/tgw_t.mdd", m, 5, 24, 0.1, 2, 4);
+        std::ifstream f("/tmp/tgw_t.mdd", std::ios::binary | std::ios::ate);
+        CHECK((size_t)f.tellg() == 8 + 5 * 4 + (size_t)5 * m.v.size() * 12);
+        f.seekg(0); unsigned char h[8]; f.read((char*)h, 8);
+        CHECK(h[3] == 5 && h[7] == (m.v.size() & 255));
+        std::remove("/tmp/tgw_t.mdd");
+        // Bad inputs fail loudly.
+        threw = false; try { readTer("/nonexistent.ter"); } catch (std::exception&) { threw = true; } CHECK(threw);
+        Heightfield tiny; tiny.w = tiny.h = 2; tiny.z.assign(4, 0);
+        threw = false; try { analyze(tiny); } catch (std::exception&) { threw = true; } CHECK(threw);
+        // Determinism.
+        CHECK(syntheticTerrain(32, 7).z == syntheticTerrain(32, 7).z);
+    }
 
     std::printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails ? 1 : 0;

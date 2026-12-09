@@ -24,3 +24,30 @@ waves); art-direction curves are marked HEURISTIC in `src/hydro.cpp`.
 
 ## Build / test
     cmake -S . -B build && cmake --build build && ctest --test-dir build
+
+## tgwater-hydro — landscape hydrology prototype (renderer-independent)
+
+    tgwater-hydro --ter terrain.ter --out hydro_out
+    tgwater-hydro --synthetic 512 --out hydro_out
+
+Pipeline (`src/hydrology.cpp`, no Terragen types): priority-flood depression
+filling → D8 flow directions → flow accumulation → watersheds → lakes (filled
+minus terrain ≥ min depth) → river segments between heads/confluences with
+hydraulic-geometry width/depth → waterfall detection (steps steeper than
+`fallSlope`). Each river segment is fed through the same Manning analysis as
+`tgwater stream`, and every waterfall row in `waterfalls.csv` includes a ready
+`tgwater waterfall ...` command.
+
+Outputs: `rivers.csv lakes.csv waterfalls.csv accumulation.pgm rivers.obj
+rivers.mdd summary.txt`. Input: Terragen `.ter` (read + write implemented from
+the format as I know it — **unverified against a real export**), raw float32,
+or a synthetic terrain.
+
+**MDD renderer test:** `rivers.obj` + `rivers.mdd` is a river-ribbon mesh with
+a travelling vertical wave. Load it in Terragen's OBJ reader with MDD point
+animation to learn whether that route works before building on it. Coordinates:
+x east, y up, z = grid row (south).
+
+Limits: static D8 hydrology, not a dynamic solver; no sea level/outflow
+handling beyond "leaves the grid"; river paths are cell-resolution polylines.
+The shallow-water and APIC/FLIP stages are not started.
