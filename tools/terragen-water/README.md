@@ -51,3 +51,27 @@ x east, y up, z = grid row (south).
 Limits: static D8 hydrology, not a dynamic solver; no sea level/outflow
 handling beyond "leaves the grid"; river paths are cell-resolution polylines.
 The shallow-water and APIC/FLIP stages are not started.
+
+## tgwater-swe — shallow-water solver (CPU reference)
+
+    tgwater-swe --synthetic 160 --seconds 1800 --runoff 3 --out swe_out
+
+Runs the hydrology, pre-fills lakes to their spill level, injects each river
+segment's *incremental* catchment discharge at its head (so segment-end flow
+matches the hydrology numbers at steady state), then simulates. Scheme:
+finite volume, hydrostatic reconstruction (well-balanced: a lake at rest
+stays exactly at rest), HLL fluxes, wet/dry handling, semi-implicit Manning
+friction, CFL-limited steps, first order. Outputs depth/speed/foam PGMs,
+`water.tgsw` (frame cache), and `surface.obj` + `surface.mdd` (animated water
+surface over a crop window, same Terragen MDD test route as above).
+
+Tested: lake-at-rest on rough terrain stays still (<1e-6 m/s), dam break
+conserves mass and stays positive with a bounded front, steady inflow
+converges to outflow = inflow, exact mass balance, bit-identical reruns.
+
+**Honest limits:** first order = diffusive; cells must be several times
+narrower than the river for it to be resolved, so mountain streams (1–3 m
+wide on 30 m cells) are NOT represented — that is the local APIC/FLIP
+solver's job, and `--runoff 3` (100x the realistic 0.03) is only there to
+make rivers wide enough to see on coarse test grids. Foam is a static
+Froude-number diagnostic, not advected. CPU only; Vulkan port is future work.

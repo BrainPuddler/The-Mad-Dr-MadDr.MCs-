@@ -57,4 +57,20 @@ void writeMddWave(const std::string& path, const Mesh& m, int frames, double fps
     }
 }
 
+MddWriter::MddWriter(const std::string& path, int frames, int points, double fps) : f_(std::fopen(path.c_str(), "wb")), frames_(frames), points_(points) {
+    if (!f_) throw std::runtime_error("cannot write " + path);
+    if (frames < 1 || points < 1 || fps <= 0) { std::fclose(f_); throw std::runtime_error("bad mdd parameters"); }
+    auto w = [&](const void* p) { unsigned char b[4]; std::memcpy(b, p, 4); unsigned char o[4] = {b[3], b[2], b[1], b[0]}; std::fwrite(o, 1, 4, f_); };
+    int32_t a = frames, b = points; w(&a); w(&b);
+    for (int i = 0; i < frames; ++i) { float t = (float)(i / fps); w(&t); }
+}
+void MddWriter::append(const std::vector<Vec3>& pts) {
+    if ((int)pts.size() != points_ || n_ >= frames_) throw std::runtime_error("mdd frame mismatch");
+    for (const Vec3& p : pts) for (double d : {p.x, p.y, p.z}) {
+        float v = (float)d; unsigned char b[4]; std::memcpy(b, &v, 4); unsigned char o[4] = {b[3], b[2], b[1], b[0]}; std::fwrite(o, 1, 4, f_);
+    }
+    ++n_;
+}
+MddWriter::~MddWriter() { if (f_) std::fclose(f_); }
+
 }  // namespace tgw

@@ -5,6 +5,7 @@
 #include <fstream>
 #include "tgwater/hydro.hpp"
 #include "tgwater/hydrology.hpp"
+#include "tgwater/swe.hpp"
 #include "tgwater/json.hpp"
 #include "tgwater/recipe.hpp"
 #include "tgwater/tgc.hpp"
@@ -131,6 +132,58 @@ int main() {
         threw = false; try { analyze(tiny); } catch (std::exception&) { threw = true; } CHECK(threw);
         // Determinism.
         CHECK(syntheticTerrain(32, 7).z == syntheticTerrain(32, 7).z);
+    }
+
+    // ---- shallow water ----
+    {
+        // 1. Well-balanced: a lake at rest over a rough bed must stay at rest (no spurious currents).
+        Heightfield bed = syntheticTerrain(48, 3, 20.0);
+        double lo = 1e9; for (double z : bed.z) lo = std::min(lo, z);
+        std::vector<double> level(bed.z.size(), lo + 150.0);
+        SweParams wp; wp.boundary = Boundary::Wall;
+        Swe rest(bed, wp); rest.fillToLevel(level);
+        double v0 = rest.totalVolume();
+        for (int i = 0; i < 300; ++i) rest.step(1e9);
+        CHECK(rest.maxSpeed() < 1e-6);
+        CHECK(near(rest.totalVolume(), v0, v0 * 1e-12));
+
+        // 2. Dam break on a flat floor with walls: mass conserved, depth non-negative, front bounded by 2*sqrt(g*h0).
+        Heightfield flat; flat.w = 64; flat.h = 8; flat.cell_m = 1; flat.z.assign(64 * 8, 0.0);
+        Swe dam(flat, wp); std::vector<double> lv(flat.z.size(), 0.0);
+        for (int y = 0; y < 8; ++y) for (int x = 0; x < 32; ++x) lv[(size_t)y * 64 + x] = 2.0;
+        dam.fillToLevel(lv); double dv = dam.totalVolume();
+        dam.run(3.0);
+        CHECK(near(dam.totalVolume(), dv, dv * 1e-10));
+        double mn = 1e9, front = 0; const auto& dd = dam.depth();
+        for (size_t i = 0; i < dd.size(); ++i) { mn = std::min(mn, dd[i]); if (dd[i] > 0.01) front = std::max(front, (double)(i % 64)); }
+        CHECK(mn >= 0);
+        CHECK(front - 32 <= 2 * std::sqrt(9.80665 * 2.0) * 3.0 + 2);
+        CHECK(front > 33);   // water actually moved
+        // 1D symmetry: rows identical.
+        CHECK(near(dd[3 * 64 + 40], dd[5 * 64 + 40], 1e-9));
+
+        // 3. Steady inflow down a tilted channel with open ends: outflow converges to inflow.
+        Heightfield ch; ch.w = 60; ch.h = 12; ch.cell_m = 5; ch.z.resize(60 * 12);
+        for (int y = 0; y < 12; ++y) for (int x = 0; x < 60; ++x) ch.z[(size_t)y * 60 + x] = (59 - x) * 0.05;
+        SweParams op2; op2.boundary = Boundary::Open; op2.manning_n = 0.03;
+        Swe riv(ch, op2); riv.setSources({{2, 6, 5.0}});
+        riv.run(1500); double o1 = riv.outflowVolume(), i1 = riv.inflowVolume();
+        riv.run(300); double rate = (riv.outflowVolume() - o1) / 300.0, rin = (riv.inflowVolume() - i1) / 300.0;
+        CHECK(near(rin, 5.0, 1e-6));
+        CHECK(near(rate, 5.0, 0.05));
+        CHECK(near(riv.totalVolume(), riv.inflowVolume() - riv.outflowVolume(), 1e-6));
+
+        // 4. Bad parameters fail loudly; sources outside the grid are ignored, not UB.
+        SweParams bad; bad.cfl = 2;
+        threw = false; try { Swe x(flat, bad); } catch (std::exception&) { threw = true; } CHECK(threw);
+        Swe oob(flat, wp); oob.setSources({{-5, 2, 1.0}, {999, 2, 1.0}}); oob.run(1);
+        CHECK(oob.totalVolume() == 0);
+
+        // 5. Determinism: identical runs give identical bits.
+        Swe a(bed, wp), b2(bed, wp); a.fillToLevel(level); b2.fillToLevel(level);
+        a.setSources({{10, 10, 2.0}}); b2.setSources({{10, 10, 2.0}});
+        a.run(30); b2.run(30);
+        CHECK(a.depth() == b2.depth());
     }
 
     std::printf(fails ? "%d FAILED\n" : "all passed\n", fails);

@@ -11,7 +11,7 @@ else()
   add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
 
-add_library(tgwater_core STATIC src/hydro.cpp src/recipe.cpp src/tgc.cpp src/json.cpp src/rpc.cpp src/hydrology.cpp src/terrain_io.cpp src/geometry.cpp)
+add_library(tgwater_core STATIC src/hydro.cpp src/recipe.cpp src/tgc.cpp src/json.cpp src/rpc.cpp src/hydrology.cpp src/terrain_io.cpp src/geometry.cpp src/swe.cpp)
 target_include_directories(tgwater_core PUBLIC include)
 if(WIN32)
   target_link_libraries(tgwater_core PUBLIC ws2_32)
@@ -22,6 +22,9 @@ target_link_libraries(tgwater PRIVATE tgwater_core)
 
 add_executable(tgwater-hydro src/hydro_main.cpp)
 target_link_libraries(tgwater-hydro PRIVATE tgwater_core)
+
+add_executable(tgwater-swe src/swe_main.cpp)
+target_link_libraries(tgwater-swe PRIVATE tgwater_core)
 
 enable_testing()
 add_executable(tgwater_tests tests/test_main.cpp)

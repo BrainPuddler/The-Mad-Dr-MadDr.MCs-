@@ -2,6 +2,7 @@
 // No Terragen types in here: input is a grid of metres, output is plain data.
 #pragma once
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -68,5 +69,16 @@ Mesh riverRibbons(const HydroResult&);
 void writeObj(const std::string& path, const Mesh&);
 // Lightwave MDD (big-endian): frames x points, travelling vertical wave along flow.
 void writeMddWave(const std::string& path, const Mesh&, int frames, double fps, double amp_m, double speed_ms, double wavelength_m);
+
+// Streaming MDD writer for caches too big to hold in memory. Frame count must be known up front.
+class MddWriter {
+public:
+    MddWriter(const std::string& path, int frames, int points, double fps);
+    ~MddWriter();
+    void append(const std::vector<Vec3>& pts);   // exactly `points` entries per call
+    int written() const { return n_; }
+private:
+    std::FILE* f_; int frames_, points_, n_ = 0;
+};
 
 }  // namespace tgw
