@@ -7,6 +7,7 @@
 #include "tgwater/hydrology.hpp"
 #include "tgwater/swe.hpp"
 #include "tgwater/apic.hpp"
+#include "tgwater/surface.hpp"
 #include "tgwater/json.hpp"
 #include "tgwater/recipe.hpp"
 #include "tgwater/tgc.hpp"
@@ -235,6 +236,39 @@ int main() {
         bool same = pa.size() == pb.size(); for (size_t i = 0; same && i < pa.size(); ++i) same = pa[i].x == pb[i].x && pa[i].vy == pb[i].vy;
         CHECK(same);
         LocalParams badp; badp.dx = -1; threw = false; try { Apic x(badp, flatFloor); } catch (std::exception&) { threw = true; } CHECK(threw);
+    }
+
+    // ---- surface reconstruction ----
+    {
+        LocalParams sp; sp.nx = 16; sp.ny = 16; sp.nz = 16; sp.dx = 0.25;
+        auto flat = [](double, double) { return 0.0; };
+        // 1. A floating 1 m cube of water becomes one closed surface with roughly the right volume, outward normals.
+        Apic blob(sp, flat); blob.fillBox(6, 9, 6, 9, 6, 9);
+        SurfaceParams srf;
+        TriMesh m = reconstructSurface(blob.particles(), sp, srf);
+        CHECK(!m.tri.empty());
+        CHECK(meshIsClosed(m));
+        double mv = meshVolume(m);
+        CHECK(mv > 0.6 && mv < 1.4);          // cube is 1.0 m3; blobby kernels round it off
+        // Raw (unsmoothed) mesh: also closed, same ballpark.
+        SurfaceParams raw; raw.smoothIters = 0; TriMesh mr = reconstructSurface(blob.particles(), sp, raw);
+        CHECK(meshIsClosed(mr) && meshVolume(mr) > 0.6 && meshVolume(mr) < 1.4);
+        // 2. A lone droplet is below the iso level: no mesh (spray belongs to the particle/droplet stage).
+        std::vector<Particle> one(1); one[0].x = 2; one[0].y = 2; one[0].z = 2;
+        CHECK(reconstructSurface(one, sp, srf).tri.empty());
+        CHECK(reconstructSurface({}, sp, srf).tri.empty());
+        // 3. Column surface of a still pool: height ~ 2 m in the interior, floor elsewhere; fixed topology.
+        LocalParams bp; bp.nx = 24; bp.ny = 24; bp.nz = 12; bp.dx = 0.25;
+        auto wall = [](double x, double) { return x > 5.0 ? 100.0 : 0.0; };
+        Apic pool(bp, wall); pool.fillBox(0, 19, 0, 7, 0, 11);
+        ColumnSurface cs = columnSurface(pool.particles(), bp, wall, srf);
+        double mid = cs.y[(size_t)(cs.gz / 2) * cs.gx + 12];
+        CHECK(near(mid, 2.0, 0.15));
+        CHECK(cs.wet[(size_t)(cs.gz / 2) * cs.gx + 12] == 1);
+        Apic empty(bp, wall); ColumnSurface ce = columnSurface(empty.particles(), bp, wall, srf);
+        CHECK(ce.y.size() == cs.y.size() && columnVertices(ce).size() == columnVertices(cs).size());
+        bool dry = true; for (auto w : ce.wet) if (w) dry = false; CHECK(dry);
+        CHECK(columnMesh(cs).tri == columnMesh(ce).tri);   // identical topology frame to frame
     }
 
     std::printf(fails ? "%d FAILED\n" : "all passed\n", fails);

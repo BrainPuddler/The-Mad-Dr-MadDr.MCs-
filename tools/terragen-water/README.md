@@ -75,3 +75,21 @@ wide on 30 m cells) are NOT represented — that is the local APIC/FLIP
 solver's job, and `--runoff 3` (100x the realistic 0.03) is only there to
 make rivers wide enough to see on coarse test grids. Foam is a static
 Froude-number diagnostic, not advected. CPU only; Vulkan port is future work.
+
+### Surface reconstruction (`tgwater-local --mesh-every N`, `--column-mdd`)
+
+Particles → blobby density field (kernel radius 1.5·dx, iso = 0.4 × bulk value)
+→ marching tetrahedra → welded, outward-oriented triangles → Taubin smoothing.
+Lone droplets fall below the iso level and are deliberately *not* meshed (spray
+is a separate stage). Tests: a 1 m cube of water gives a closed surface of
+roughly 1 m³ (0.6–1.4 accepted), a lone particle gives nothing, a still pool's
+column height is ~2 m.
+
+Two export routes, because Terragen's MDD needs the same vertex count every frame:
+- `--mesh-every N` → `mesh/frame_XXXX.obj`: full 3D surface incl. falling
+  sheets, **topology changes per frame**, so it is an OBJ *sequence*. Whether
+  Terragen can animate an OBJ sequence is untested.
+- `--column-mdd` → `surface.obj` + `surface.mdd`: one height per (x,z) column on
+  a fixed grid. MDD-compatible, but only for streams/pools/rapids — it cannot
+  represent a vertical waterfall sheet or an overhang.
+Meshes are open where the water crosses the domain boundary (inflow face, floor).
